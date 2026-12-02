@@ -1,0 +1,82 @@
+name: Build Field Incharge Android App
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Extract field-incharge-complete-repo.zip
+        run: |
+          rm -rf _extracted
+          mkdir -p _extracted
+          unzip -oq field-incharge-complete-repo.zip -d _extracted || python3 -m zipfile -e field-incharge-complete-repo.zip _extracted
+          ls -la _extracted/android-app
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+
+      - name: Configure Android SDK 35
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
+          echo "sdk.dir=$SDK_DIR" > _extracted/android-app/local.properties
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Prepare Release Keystore
+        working-directory: _extracted/android-app
+        run: |
+          rm -f app/release.keystore
+          keytool -genkeypair -noprompt \
+            -keystore app/release.keystore \
+            -alias fieldincharge \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass fieldincharge2026 \
+            -keypass fieldincharge2026 \
+            -dname "CN=Field Incharge, OU=Operations, O=Field Incharge, L=India, ST=Punjab, C=IN"
+          echo "STORE_FILE=release.keystore" >> $GITHUB_ENV
+          echo "STORE_PASS=fieldincharge2026" >> $GITHUB_ENV
+          echo "ALIAS_NAME=fieldincharge" >> $GITHUB_ENV
+          echo "ALIAS_PASS=fieldincharge2026" >> $GITHUB_ENV
+
+      - name: Build Signed APK
+        working-directory: _extracted/android-app
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log || {
+            echo "### Gradle Failure Details" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            tail -n 60 build.log >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            exit 1
+          }
+
+      - name: Prepare Field_Incharge.apk
+        working-directory: _extracted/android-app
+        run: |
+          mkdir -p output
+          cp app/build/outputs/apk/release/app-release.apk output/Field_Incharge.apk
+
+      - name: Upload Field_Incharge.apk
+        uses: actions/upload-artifact@v7
+        with:
+          path: _extracted/android-app/output/Field_Incharge.apk
+          archive: false
+          if-no-files-found: error
